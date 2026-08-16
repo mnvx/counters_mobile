@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 
-import 'gemini_ocr.dart';
 import 'photo_storage.dart';
 import 'settings.dart';
 import 'sheets_sync.dart';
@@ -20,6 +19,7 @@ class SyncEngine extends ChangeNotifier {
   DateTime? _lastRun;
   int _ocrSuccess = 0;
   int _uploaded = 0;
+  int _ocrFailed = 0;
 
   StreamSubscription<List<ConnectivityResult>>? _connSub;
   Timer? _ticker;
@@ -30,6 +30,7 @@ class SyncEngine extends ChangeNotifier {
   DateTime? get lastRun => _lastRun;
   int get ocrSuccess => _ocrSuccess;
   int get uploaded => _uploaded;
+  int get ocrFailed => _ocrFailed;
 
   void start() {
     _connSub ??= Connectivity().onConnectivityChanged.listen((_) {
@@ -46,18 +47,26 @@ class SyncEngine extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<bool> _online() async {
-    final r = await Connectivity().checkConnectivity();
-    return r.any((e) => e != ConnectivityResult.none);
+  /// Оффлайн только если система прямо сказала «none».
+  /// Пустой или незнакомый ответ не считаем отсутствием сети: на части
+  /// прошивок connectivity_plus отдаёт его при работающем интернете, и раньше
+  /// из-за этого синхронизация не стартовала вообще.
+  Future<bool> _likelyOffline() async {
+    try {
+      final r = await Connectivity().checkConnectivity();
+      return r.isNotEmpty && r.every((e) => e == ConnectivityResult.none);
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> runOnce() async {
     if (_running) return;
-    if (!settings.isConfigured) {
+    if (!settings.canOcr && !settings.canUpload) {
       _setStatus('Не настроено: задайте ключ Gemini, Sheet ID и сервисный аккаунт');
       return;
     }
-    if (!await _online()) {
+    if (await _likelyOffline()) {
       _setStatus('Нет сети');
       return;
     }
@@ -65,10 +74,15 @@ class SyncEngine extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     try {
-      await _ocrPass();
-      await _uploadPass();
+      var failed = 0;
+      if (settings.canOcr) {
+        failed = await _ocrPass();
+      }
+      if (settings.canUpload) {
+        await _uploadPass();
+      }
       _lastRun = DateTime.now();
-      _setStatus('Готово');
+      _setStatus(_finalStatus(failed));
     } catch (e) {
       _lastError = e.toString();
       _setStatus('Ошибка: $e');
@@ -78,10 +92,25 @@ class SyncEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> _ocrPass() async {
+  String _finalStatus(int failed) {
+    if (!settings.canOcr) {
+      return 'Не задан ключ ${settings.buildOcr().label} — фото не распознаются';
+    }
+    if (failed > 0) {
+      return 'Готово, но не распознано фото: $failed — см. ошибку ниже';
+    }
+    if (!settings.canUpload) {
+      return 'Распознано, но в таблицу не отправлено: '
+          'не заданы Sheet ID и сервисный аккаунт';
+    }
+    return 'Готово';
+  }
+
+  Future<int> _ocrPass() async {
     _setStatus('Распознавание...');
-    final ocr = GeminiOcr(settings.geminiKey);
+    final ocr = settings.buildOcr();
     final photos = await PhotoStorage.listPhotos();
+    var failed = 0;
     for (final p in photos) {
       final ymlExists = await File(PhotoStorage.yamlPathFor(p.path)).exists();
       final processedExists =
@@ -92,10 +121,13 @@ class SyncEngine extends ChangeNotifier {
         if (ok) _ocrSuccess++;
         notifyListeners();
       } catch (e) {
+        failed++;
+        _ocrFailed++;
         _lastError = 'OCR ${p.path.split('/').last}: $e';
         notifyListeners();
       }
     }
+    return failed;
   }
 
   Future<void> _uploadPass() async {

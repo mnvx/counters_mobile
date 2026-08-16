@@ -33,7 +33,12 @@ class PhotosTabState extends State<PhotosTab> {
   }
 
   void _onEngine() {
-    if (mounted && !widget.engine.running) refresh();
+    if (!mounted) return;
+    if (widget.engine.running) {
+      setState(() {}); // обновить баннер статуса
+    } else {
+      refresh();
+    }
   }
 
   Future<void> refresh() async {
@@ -88,8 +93,10 @@ class PhotosTabState extends State<PhotosTab> {
         await widget.engine.runOnce();
       },
       child: ListView.builder(
-        itemCount: _photos.length,
-        itemBuilder: (_, i) {
+        itemCount: _photos.length + 1,
+        itemBuilder: (_, index) {
+          if (index == 0) return _StatusBanner(engine: widget.engine);
+          final i = index - 1;
           final p = _photos[i];
           return FutureBuilder<_PhotoMeta>(
             future: _meta(p),
@@ -196,6 +203,74 @@ class PhotosTabState extends State<PhotosTab> {
         opaque: false,
         barrierColor: Colors.black,
         pageBuilder: (_, __, ___) => _FullscreenImage(file: p),
+      ),
+    );
+  }
+}
+
+/// Почему фото до сих пор «ожидает»: статус движка и последняя ошибка
+/// прямо над списком, а не спрятанные в «Настройках».
+class _StatusBanner extends StatelessWidget {
+  const _StatusBanner({required this.engine});
+
+  final SyncEngine engine;
+
+  @override
+  Widget build(BuildContext context) {
+    final err = engine.lastError;
+    final bad = err != null;
+    final color = bad ? Colors.red : Colors.blueGrey;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                bad ? Icons.error_outline : Icons.info_outline,
+                size: 18,
+                color: color,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  engine.status,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (engine.running)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                  icon: const Icon(Icons.refresh, size: 20),
+                  tooltip: 'Распознать сейчас',
+                  onPressed: engine.runOnce,
+                ),
+            ],
+          ),
+          if (bad)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: SelectableText(
+                err,
+                style: const TextStyle(fontSize: 12, color: Colors.red),
+              ),
+            ),
+        ],
       ),
     );
   }

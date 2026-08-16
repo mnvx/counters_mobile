@@ -1,69 +1,35 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:exif/exif.dart';
 import 'package:http/http.dart' as http;
-import 'package:intl/intl.dart';
-import 'package:yaml_writer/yaml_writer.dart';
 
-import 'photo_storage.dart';
+import 'ocr_provider.dart';
 
-class GeminiOcrResult {
-  GeminiOcrResult({
-    required this.meterNumber,
-    required this.tariff,
-    required this.kwh,
-    required this.readingDate,
-    required this.raw,
-  });
-
-  final String? meterNumber;
-  final String? tariff;
-  final String? kwh;
-  final String readingDate;
-  final Map<String, dynamic> raw;
-
-  Map<String, dynamic> toYamlMap(String photoFileName) {
-    return {
-      'photo': photoFileName,
-      'meter_number': meterNumber ?? '',
-      'tariff': tariff ?? '',
-      'kwh': kwh ?? '',
-      'reading_date': readingDate,
-      'recognized_at': DateFormat("yyyy-MM-dd'T'HH:mm:ss").format(DateTime.now()),
-    };
-  }
-}
-
-class GeminiOcr {
-  GeminiOcr(this.apiKey, {this.model = 'gemini-3-flash-preview'});
+class GeminiOcr extends OcrProvider {
+  GeminiOcr(this.apiKey, {this.model = 'gemini-flash-latest'});
 
   final String apiKey;
   final String model;
 
-  static const _prompt = '''
-Ты извлекаешь показания счётчика электроэнергии с фотографии.
-Верни СТРОГО JSON с полями:
-{
-  "meter_number": "<серийный/идентификационный номер счётчика, как на корпусе или табло, либо пустая строка>",
-  "tariff": "<обозначение тарифа, например T1/T2/день/ночь, либо пустая строка>",
-  "kwh": "<основное показание в киловатт-часах, только число с точкой (например 12345.6), либо пустая строка>",
-  "reading_date": "<дата на фото в формате YYYY-MM-DD, если её на фото нет — пустая строка>"
-}
-Только JSON, без пояснений.
-''';
+  @override
+  String get label => 'Gemini';
 
-  Future<GeminiOcrResult> recognize(File photo) async {
-    final bytes = await photo.readAsBytes();
-    final b64 = base64Encode(bytes);
-    final url = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
-    );
+  @override
+  bool get isReady => apiKey.isNotEmpty;
+
+  Uri _url() => Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$model'
+        ':generateContent?key=$apiKey',
+      );
+
+  @override
+  Future<OcrResult> recognize(File photo) async {
+    final b64 = base64Encode(await photo.readAsBytes());
     final body = {
       'contents': [
         {
           'parts': [
-            {'text': _prompt},
+            {'text': OcrProvider.prompt},
             {
               'inline_data': {
                 'mime_type': 'image/jpeg',
@@ -78,15 +44,19 @@ class GeminiOcr {
         'temperature': 0.1,
       }
     };
-    final resp = await http.post(
-      url,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(body),
-    );
+    final resp = await http
+        .post(
+          _url(),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(OcrProvider.timeout);
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('Gemini ${resp.statusCode}: ${resp.body}');
+      throw Exception(
+        'Gemini ${resp.statusCode}: ${OcrProvider.trimBody(resp.body)}',
+      );
     }
-    final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+    final decoded = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
     final candidates = decoded['candidates'] as List<dynamic>?;
     if (candidates == null || candidates.isEmpty) {
       throw Exception('Gemini: пустой ответ');
@@ -94,68 +64,79 @@ class GeminiOcr {
     final content = candidates.first['content'] as Map<String, dynamic>?;
     final parts = content?['parts'] as List<dynamic>?;
     final text = parts?.map((p) => p['text']).whereType<String>().join().trim() ?? '';
-    if (text.isEmpty) {
-      throw Exception('Gemini: пустой текст');
-    }
-    final cleaned = _stripFence(text);
-    final data = jsonDecode(cleaned) as Map<String, dynamic>;
-
-    String? str(String k) {
-      final v = data[k];
-      if (v == null) return null;
-      final s = v.toString().trim();
-      return s.isEmpty ? null : s;
-    }
-
-    var date = str('reading_date') ?? '';
-    if (date.isEmpty) {
-      date = await _photoDate(photo);
-    }
-
-    return GeminiOcrResult(
-      meterNumber: str('meter_number'),
-      tariff: str('tariff'),
-      kwh: str('kwh'),
-      readingDate: date,
-      raw: data,
-    );
+    return OcrProvider.parse(text, photo);
   }
 
-  static String _stripFence(String s) {
-    var t = s.trim();
-    if (t.startsWith('```')) {
-      final firstNl = t.indexOf('\n');
-      if (firstNl > 0) t = t.substring(firstNl + 1);
-      if (t.endsWith('```')) t = t.substring(0, t.length - 3);
+  @override
+  Future<String> selfTest() async {
+    final out = StringBuffer();
+    out.writeln('Сервис: Google Gemini');
+    out.writeln('Модель: $model');
+    out.writeln('Ключ: ${OcrProvider.maskedKey(apiKey)}');
+    out.writeln('Время устройства: ${DateTime.now()}');
+    if (apiKey.isEmpty) {
+      out.writeln('\nКлюч Gemini не задан в настройках этого телефона.');
+      return out.toString();
     }
-    return t.trim();
-  }
-
-  static Future<String> _photoDate(File photo) async {
+    final body = {
+      'contents': [
+        {
+          'parts': [
+            {'text': 'Ответь одним словом: ok'}
+          ]
+        }
+      ]
+    };
     try {
-      final tags = await readExifFromBytes(await photo.readAsBytes());
-      final raw = tags['EXIF DateTimeOriginal']?.printable ??
-          tags['Image DateTime']?.printable;
-      if (raw != null && raw.isNotEmpty) {
-        final m = RegExp(r'^(\d{4}):(\d{2}):(\d{2})').firstMatch(raw);
-        if (m != null) return '${m[1]}-${m[2]}-${m[3]}';
+      final resp = await http
+          .post(
+            _url(),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          .timeout(OcrProvider.timeout);
+      out.writeln('\nHTTP ${resp.statusCode}');
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        out.writeln('Связь с Gemini работает.');
+      } else {
+        out.writeln(OcrProvider.trimBody(utf8.decode(resp.bodyBytes)));
+        out.writeln('\n${_hint(resp.statusCode, resp.body)}');
       }
-    } catch (_) {}
-    final stat = await photo.stat();
-    return DateFormat('yyyy-MM-dd').format(stat.modified);
+    } catch (e) {
+      out.writeln('\nЗапрос не дошёл: $e');
+      out.writeln(
+        '\nПохоже на проблему сети этого телефона: нет интернета, '
+        'VPN/фильтрация, либо сбиты дата и время (тогда ломается защищённое '
+        'соединение). Проверьте дату/время и попробуйте другую сеть.',
+      );
+    }
+    return out.toString();
   }
 
-  Future<bool> processIfNeeded(File photo) async {
-    final ymlPath = PhotoStorage.yamlPathFor(photo.path);
-    final processedPath = PhotoStorage.processedYamlPathFor(photo.path);
-    if (await File(ymlPath).exists() || await File(processedPath).exists()) {
-      return false;
+  String _hint(int code, String body) {
+    final b = body.toLowerCase();
+    if (b.contains('user location') || b.contains('location is not supported')) {
+      return 'Google не обслуживает запросы из этой страны. VPN помогает только '
+          'если он гонит через себя трафик всех приложений, а не выбранных. '
+          'Проще переключиться на Qwen в настройках выше — он работает из России.';
     }
-    final result = await recognize(photo);
-    final yaml = YamlWriter().write(
-      result.toYamlMap(photo.uri.pathSegments.last),
-    );
-    await File(ymlPath).writeAsString(yaml);
-    return true;
+    if (code == 400 && b.contains('api key')) {
+      return 'Ключ Gemini неверный или скопирован не полностью. '
+          'Вставьте его заново в настройках этого телефона.';
+    }
+    if (code == 403) {
+      return 'Ключ есть, но доступ запрещён: проверьте, что ключ создан '
+          'в том же аккаунте и не имеет ограничений.';
+    }
+    if (code == 404) {
+      return 'Модель "$model" недоступна для этого ключа.';
+    }
+    if (code == 429) {
+      return 'Превышен лимит запросов ключа. Подождите и повторите.';
+    }
+    if (code >= 500) {
+      return 'Временная ошибка на стороне Google. Повторите позже.';
+    }
+    return 'Покажите этот текст целиком — по нему видно точную причину.';
   }
 }

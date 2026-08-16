@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../services/gemini_ocr.dart';
+import '../services/ocr_provider.dart';
+import '../services/qwen_ocr.dart';
 import '../services/settings.dart';
 import '../services/sync_engine.dart';
 
@@ -16,6 +20,11 @@ class SettingsTab extends StatefulWidget {
 class _SettingsTabState extends State<SettingsTab> {
   late final TextEditingController _gemini =
       TextEditingController(text: widget.settings.geminiKey);
+  late final TextEditingController _qwen =
+      TextEditingController(text: widget.settings.qwenKey);
+  late final TextEditingController _qwenModel =
+      TextEditingController(text: widget.settings.qwenModel);
+  late OcrEngine _engine = widget.settings.engine;
   late final TextEditingController _sheetId =
       TextEditingController(text: widget.settings.sheetId);
   late final TextEditingController _sheetName =
@@ -33,6 +42,8 @@ class _SettingsTabState extends State<SettingsTab> {
   void dispose() {
     widget.engine.removeListener(_onEngine);
     _gemini.dispose();
+    _qwen.dispose();
+    _qwenModel.dispose();
     _sheetId.dispose();
     _sheetName.dispose();
     _sa.dispose();
@@ -44,6 +55,9 @@ class _SettingsTabState extends State<SettingsTab> {
   Future<void> _save() async {
     await widget.settings.save(
       geminiKey: _gemini.text,
+      qwenKey: _qwen.text,
+      qwenModel: _qwenModel.text,
+      engine: _engine,
       sheetId: _sheetId.text,
       sheetName: _sheetName.text,
       serviceAccountJson: _sa.text,
@@ -51,6 +65,53 @@ class _SettingsTabState extends State<SettingsTab> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Сохранено')),
+    );
+  }
+
+  /// Проверяем ровно то, что сейчас введено в полях, — без сохранения.
+  Future<void> _testOcr() async {
+    final provider = switch (_engine) {
+      OcrEngine.gemini => GeminiOcr(_gemini.text.trim()),
+      OcrEngine.qwen =>
+        QwenOcr(_qwen.text.trim(), model: _qwenModel.text.trim()),
+    };
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Expanded(child: Text('Проверяем связь с ${provider.label}...')),
+          ],
+        ),
+      ),
+    );
+    final report = await provider.selfTest();
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Проверка ${provider.label}'),
+        content: SingleChildScrollView(
+          child: SelectableText(report, style: const TextStyle(fontSize: 13)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: report));
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            },
+            child: const Text('Скопировать'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -75,22 +136,31 @@ class _SettingsTabState extends State<SettingsTab> {
                   if (e.lastError != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text(e.lastError!,
+                      child: SelectableText(e.lastError!,
                           style: const TextStyle(color: Colors.red)),
                     ),
                   const SizedBox(height: 8),
                   Text(
-                    'Распознано за сессию: ${e.ocrSuccess}   •   Отправлено: ${e.uploaded}',
+                    'Распознано за сессию: ${e.ocrSuccess}   •   '
+                    'Ошибок: ${e.ocrFailed}   •   Отправлено: ${e.uploaded}',
                     style: const TextStyle(fontSize: 12),
                   ),
                   const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: ElevatedButton.icon(
-                      onPressed: e.running ? null : () => e.runOnce(),
-                      icon: const Icon(Icons.sync),
-                      label: const Text('Запустить синхронизацию'),
-                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ElevatedButton.icon(
+                        onPressed: e.running ? null : () => e.runOnce(),
+                        icon: const Icon(Icons.sync),
+                        label: const Text('Запустить синхронизацию'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _testOcr,
+                        icon: const Icon(Icons.wifi_tethering),
+                        label: Text('Проверить ${_engine.title}'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -99,12 +169,72 @@ class _SettingsTabState extends State<SettingsTab> {
           const SizedBox(height: 12),
           const _HelpSection(),
           const SizedBox(height: 12),
-          TextField(
-            controller: _gemini,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'Gemini API key',
-              border: OutlineInputBorder(),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Чем распознавать фото',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Нужен ключ только того сервиса, который выбран.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 8),
+                  RadioGroup<OcrEngine>(
+                    groupValue: _engine,
+                    onChanged: (v) {
+                      if (v != null) setState(() => _engine = v);
+                    },
+                    child: Column(
+                      children: [
+                        for (final e in OcrEngine.values)
+                          RadioListTile<OcrEngine>(
+                            value: e,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(e.title),
+                            subtitle: Text(
+                              e.hint,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  if (_engine == OcrEngine.qwen) ...[
+                    TextField(
+                      controller: _qwen,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Qwen API key',
+                        helperText: 'Alibaba Cloud Model Studio → API-ключ',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _qwenModel,
+                      decoration: const InputDecoration(
+                        labelText: 'Модель Qwen (необязательно)',
+                        helperText: 'Пусто — выбрать самую свежую автоматически',
+                        hintText: 'qwen-vl-max-latest',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ] else
+                    TextField(
+                      controller: _gemini,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Gemini API key',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -177,19 +307,27 @@ class _HelpSection extends StatelessWidget {
           SizedBox(height: 12),
           _HelpStep(
             number: '1',
-            title: 'Получить ключ Gemini (для распознавания цифр на фото)',
+            title: 'Получить ключ для распознавания цифр на фото',
             body:
-                'Gemini — это сервис искусственного интеллекта от Google. '
-                'Он будет смотреть на фотографию счётчика и сам считывать цифры.\n\n'
-                'Что нужно сделать:\n'
-                '• Откройте на компьютере или телефоне сайт: '
-                'https://aistudio.google.com/app/apikey\n'
-                '• Войдите в свой обычный аккаунт Google (тот же, где у Вас почта Gmail).\n'
-                '• Нажмите синюю кнопку «Create API key» (Создать ключ).\n'
-                '• Появится длинная строка из букв и цифр — это и есть ключ.\n'
-                '• Нажмите на иконку копирования рядом с ключом.\n'
-                '• Вернитесь в это приложение и вставьте ключ в поле '
-                '«Gemini API key» ниже.\n\n'
+                'Цифры со снимка считывает сервис искусственного интеллекта. '
+                'На выбор два, ключ нужен только от одного:\n\n'
+                'Qwen (Alibaba) — работает из России, рекомендуется:\n'
+                '• Откройте сайт: https://modelstudio.console.alibabacloud.com\n'
+                '• Зарегистрируйтесь и войдите.\n'
+                '• Найдите раздел «API keys» и нажмите «Create API key».\n'
+                '• Появится длинная строка из букв и цифр — это ключ. '
+                'Скопируйте его.\n'
+                '• Вставьте в поле «Qwen API key» ниже. Поле «Модель Qwen» '
+                'оставьте пустым — приложение само выберет подходящую.\n\n'
+                'Gemini (Google) — только если телефон выходит в интернет '
+                'не из России:\n'
+                '• Откройте: https://aistudio.google.com/app/apikey\n'
+                '• Войдите в свой аккаунт Google.\n'
+                '• Нажмите «Create API key», скопируйте ключ.\n'
+                '• Вставьте в поле «Gemini API key» ниже.\n\n'
+                'Выбранный сервис отмечается кружком в блоке «Чем распознавать '
+                'фото». Кнопка «Проверить» рядом со статусом сразу покажет, '
+                'работает ли ключ с этого телефона.\n\n'
                 'Ключ — как пароль. Никому его не показывайте.',
           ),
           _HelpStep(
@@ -294,8 +432,9 @@ class _HelpSection extends StatelessWidget {
             number: '7',
             title: 'Сохранить настройки и проверить',
             body:
-                '• Убедитесь, что заполнены все четыре поля: ключ Gemini, '
-                'ID таблицы, имя листа и JSON сервисного аккаунта.\n'
+                '• Убедитесь, что заполнено всё: ключ выбранного сервиса '
+                '(Qwen или Gemini), ID таблицы, имя листа и JSON сервисного '
+                'аккаунта.\n'
                 '• Нажмите кнопку «Сохранить» внизу.\n'
                 '• Затем нажмите «Запустить синхронизацию» наверху.\n'
                 '• Если в строке «Статус синхронизации» появится сообщение '
@@ -324,7 +463,7 @@ class _HelpIntro extends StatelessWidget {
   Widget build(BuildContext context) {
     return const Text(
       'Перед первым использованием нужно один раз настроить две вещи:\n'
-      '  1) ключ для распознавания цифр на фото (Gemini);\n'
+      '  1) ключ для распознавания цифр на фото (Qwen или Gemini);\n'
       '  2) доступ к таблице Google, куда будут записываться показания.\n\n'
       'Ниже подробно по шагам. Не торопитесь — после этого приложение '
       'будет работать само.',
