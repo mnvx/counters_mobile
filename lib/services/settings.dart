@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'gemini_ocr.dart';
 import 'ocr_provider.dart';
 import 'qwen_ocr.dart';
+import 'telegram_sync.dart';
 
 class Settings extends ChangeNotifier {
   static const _kGeminiKey = 'gemini_api_key';
@@ -13,6 +14,9 @@ class Settings extends ChangeNotifier {
   static const _kSheetId = 'sheet_id';
   static const _kSheetName = 'sheet_name';
   static const _kServiceAccount = 'service_account_json';
+  static const _kTelegramEnabled = 'telegram_enabled';
+  static const _kTelegramToken = 'telegram_bot_token';
+  static const _kTelegramChatId = 'telegram_chat_id';
 
   String _geminiKey = '';
   String _qwenKey = '';
@@ -21,6 +25,9 @@ class Settings extends ChangeNotifier {
   String _sheetId = '';
   String _sheetName = 'Sheet1';
   String _serviceAccountJson = '';
+  bool _telegramEnabled = false;
+  String _telegramToken = '';
+  String _telegramChatId = '';
 
   String get geminiKey => _geminiKey;
   String get qwenKey => _qwenKey;
@@ -31,6 +38,11 @@ class Settings extends ChangeNotifier {
   String get sheetId => _sheetId;
   String get sheetName => _sheetName;
   String get serviceAccountJson => _serviceAccountJson;
+  bool get telegramEnabled => _telegramEnabled;
+  String get telegramToken => _telegramToken;
+
+  /// ID канала (`-100...`) или его `@имя`; можно несколько через запятую.
+  String get telegramChatId => _telegramChatId;
 
   /// Распознаватель по текущему выбору движка.
   OcrProvider buildOcr() => switch (_engine) {
@@ -44,7 +56,18 @@ class Settings extends ChangeNotifier {
   /// Отправка в таблицу — только от настроек Google Sheets.
   bool get canUpload => _sheetId.isNotEmpty && _serviceAccountJson.isNotEmpty;
 
+  /// Отправка в Telegram — только от токена бота и id канала.
+  bool get canTelegram =>
+      _telegramEnabled &&
+      _telegramToken.isNotEmpty &&
+      _telegramChatId.isNotEmpty;
+
   bool get isConfigured => canOcr && canUpload;
+
+  TelegramSync buildTelegram() => TelegramSync.parse(
+        botToken: _telegramToken,
+        chatIdsRaw: _telegramChatId,
+      );
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -60,6 +83,9 @@ class Settings extends ChangeNotifier {
     _sheetId = p.getString(_kSheetId) ?? '';
     _sheetName = p.getString(_kSheetName) ?? 'Sheet1';
     _serviceAccountJson = p.getString(_kServiceAccount) ?? '';
+    _telegramEnabled = p.getBool(_kTelegramEnabled) ?? false;
+    _telegramToken = p.getString(_kTelegramToken) ?? '';
+    _telegramChatId = p.getString(_kTelegramChatId) ?? '';
     notifyListeners();
   }
 
@@ -71,6 +97,9 @@ class Settings extends ChangeNotifier {
     String? sheetId,
     String? sheetName,
     String? serviceAccountJson,
+    bool? telegramEnabled,
+    String? telegramToken,
+    String? telegramChatId,
   }) async {
     final p = await SharedPreferences.getInstance();
     if (geminiKey != null) {
@@ -100,6 +129,18 @@ class Settings extends ChangeNotifier {
     if (serviceAccountJson != null) {
       _serviceAccountJson = serviceAccountJson.trim();
       await p.setString(_kServiceAccount, _serviceAccountJson);
+    }
+    if (telegramEnabled != null) {
+      _telegramEnabled = telegramEnabled;
+      await p.setBool(_kTelegramEnabled, _telegramEnabled);
+    }
+    if (telegramToken != null) {
+      _telegramToken = telegramToken.trim();
+      await p.setString(_kTelegramToken, _telegramToken);
+    }
+    if (telegramChatId != null) {
+      _telegramChatId = telegramChatId.trim();
+      await p.setString(_kTelegramChatId, _telegramChatId);
     }
     notifyListeners();
   }

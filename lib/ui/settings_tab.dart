@@ -6,6 +6,7 @@ import '../services/ocr_provider.dart';
 import '../services/qwen_ocr.dart';
 import '../services/settings.dart';
 import '../services/sync_engine.dart';
+import '../services/telegram_sync.dart';
 
 class SettingsTab extends StatefulWidget {
   const SettingsTab({super.key, required this.settings, required this.engine});
@@ -31,6 +32,11 @@ class _SettingsTabState extends State<SettingsTab> {
       TextEditingController(text: widget.settings.sheetName);
   late final TextEditingController _sa =
       TextEditingController(text: widget.settings.serviceAccountJson);
+  late final TextEditingController _tgToken =
+      TextEditingController(text: widget.settings.telegramToken);
+  late final TextEditingController _tgChat =
+      TextEditingController(text: widget.settings.telegramChatId);
+  late bool _tgEnabled = widget.settings.telegramEnabled;
 
   @override
   void initState() {
@@ -47,6 +53,8 @@ class _SettingsTabState extends State<SettingsTab> {
     _sheetId.dispose();
     _sheetName.dispose();
     _sa.dispose();
+    _tgToken.dispose();
+    _tgChat.dispose();
     super.dispose();
   }
 
@@ -61,6 +69,9 @@ class _SettingsTabState extends State<SettingsTab> {
       sheetId: _sheetId.text,
       sheetName: _sheetName.text,
       serviceAccountJson: _sa.text,
+      telegramEnabled: _tgEnabled,
+      telegramToken: _tgToken.text,
+      telegramChatId: _tgChat.text,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -115,6 +126,58 @@ class _SettingsTabState extends State<SettingsTab> {
     );
   }
 
+  /// Проверяем то, что введено в полях сейчас, — без сохранения.
+  /// В канал уйдёт пробное сообщение: иначе право на публикацию не проверить.
+  Future<void> _testTelegram() async {
+    final tg = TelegramSync.parse(
+      botToken: _tgToken.text,
+      chatIdsRaw: _tgChat.text,
+    );
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Expanded(child: Text('Проверяем связь с Telegram...')),
+          ],
+        ),
+      ),
+    );
+    String report;
+    try {
+      report = await tg.selfTest();
+    } catch (e) {
+      report = 'Ошибка: $e';
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Проверка Telegram'),
+        content: SingleChildScrollView(
+          child: SelectableText(report, style: const TextStyle(fontSize: 13)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: report));
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            },
+            child: const Text('Скопировать'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final e = widget.engine;
@@ -142,8 +205,35 @@ class _SettingsTabState extends State<SettingsTab> {
                   const SizedBox(height: 8),
                   Text(
                     'Распознано за сессию: ${e.ocrSuccess}   •   '
-                    'Ошибок: ${e.ocrFailed}   •   Отправлено: ${e.uploaded}',
+                    'Ошибок: ${e.ocrFailed}   •   В таблицу: ${e.uploaded}',
                     style: const TextStyle(fontSize: 12),
+                  ),
+                  const Divider(height: 20),
+                  Row(
+                    children: [
+                      const Icon(Icons.send, size: 16),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Telegram: ${e.tgStatus}',
+                          style: const TextStyle(fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (e.tgError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: SelectableText(e.tgError!,
+                          style: const TextStyle(color: Colors.red)),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      'Отправлено в канал за сессию: ${e.tgSent}'
+                      '${e.tgPending > 0 ? '   •   в очереди: ${e.tgPending}' : ''}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Wrap(
@@ -159,6 +249,11 @@ class _SettingsTabState extends State<SettingsTab> {
                         onPressed: _testOcr,
                         icon: const Icon(Icons.wifi_tethering),
                         label: Text('Проверить ${_engine.title}'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _testTelegram,
+                        icon: const Icon(Icons.send_outlined),
+                        label: const Text('Проверить Telegram'),
                       ),
                     ],
                   ),
@@ -264,6 +359,51 @@ class _SettingsTabState extends State<SettingsTab> {
               hintText: '{"type":"service_account",...}',
               border: OutlineInputBorder(),
               alignLabelWithHint: true,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Канал в Telegram',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Показания вместе с фото будут публиковаться в канале. '
+                    'Читателей добавляйте в самом Telegram — в приложении '
+                    'для этого ничего менять не нужно.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _tgEnabled,
+                    onChanged: (v) => setState(() => _tgEnabled = v),
+                    title: const Text('Отправлять в Telegram'),
+                  ),
+                  TextField(
+                    controller: _tgToken,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Токен бота',
+                      helperText: 'От @BotFather, вида 123456789:AA...',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _tgChat,
+                    decoration: const InputDecoration(
+                      labelText: 'ID канала',
+                      hintText: '-1001234567890',
+                      helperText: 'Или @имя_канала. Несколько — через запятую',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 16),
@@ -443,6 +583,47 @@ class _HelpSection extends StatelessWidget {
                 'поделились таблицей с сервисным аккаунтом (шаг 6) и что '
                 'ID таблицы скопирован без лишних пробелов.',
           ),
+          _HelpStep(
+            number: '8',
+            title: 'Настроить канал в Telegram (необязательно)',
+            body:
+                'Показания вместе с фотографией могут сразу публиковаться '
+                'в канале Telegram — удобно, если результат должны видеть '
+                'несколько человек. Читателей Вы добавляете сами, вручную, '
+                'прямо в Telegram.\n\n'
+                'Часть А — создать бота:\n'
+                '• В Telegram найдите @BotFather и напишите ему /newbot.\n'
+                '• Он спросит название и имя бота (имя должно '
+                'заканчиваться на «bot», например schetchiki_dom_bot).\n'
+                '• В ответ он пришлёт токен — длинную строку вида '
+                '123456789:AAE... Скопируйте её в поле «Токен бота» ниже.\n'
+                '• Токен — как пароль, никому его не пересылайте.\n\n'
+                'Часть Б — создать канал и впустить туда бота:\n'
+                '• В Telegram нажмите «Создать канал», задайте название, '
+                'тип — «Частный».\n'
+                '• Откройте канал → «Управление каналом» → '
+                '«Администраторы» → «Добавить администратора».\n'
+                '• Найдите своего бота по его имени и добавьте. Достаточно '
+                'права «Публикация сообщений».\n\n'
+                'Часть В — узнать ID канала:\n'
+                '• Напишите в канал любое сообщение.\n'
+                '• Перешлите это сообщение боту @getidsbot (или '
+                '@userinfobot) — он ответит числом вида -1001234567890. '
+                'Это и есть ID канала.\n'
+                '• Вставьте его в поле «ID канала» ниже.\n\n'
+                'Часть Г — включить и проверить:\n'
+                '• Включите переключатель «Отправлять в Telegram».\n'
+                '• Нажмите «Сохранить», затем «Проверить Telegram» наверху. '
+                'В канале должно появиться пробное сообщение.\n'
+                '• После включения в канал уйдут не только новые, но и все '
+                'ранее сделанные фото с их показаниями — порциями, '
+                'чтобы Telegram не ругался на частые сообщения.\n\n'
+                'Как добавить читателей:\n'
+                '• Откройте канал → «Участники» → «Добавить подписчиков», '
+                'либо «Пригласительные ссылки» и отправьте ссылку тому, '
+                'кого хотите пустить.\n'
+                '• В приложении при этом ничего менять не нужно.',
+          ),
           SizedBox(height: 8),
           Text(
             'Эту инструкцию достаточно пройти один раз. Дальше нужно будет '
@@ -464,7 +645,9 @@ class _HelpIntro extends StatelessWidget {
     return const Text(
       'Перед первым использованием нужно один раз настроить две вещи:\n'
       '  1) ключ для распознавания цифр на фото (Qwen или Gemini);\n'
-      '  2) доступ к таблице Google, куда будут записываться показания.\n\n'
+      '  2) доступ к таблице Google, куда будут записываться показания.\n'
+      'По желанию — шаг 8: канал в Telegram, куда показания будут '
+      'приходить вместе с фото.\n\n'
       'Ниже подробно по шагам. Не торопитесь — после этого приложение '
       'будет работать само.',
       style: TextStyle(fontSize: 14, height: 1.4),

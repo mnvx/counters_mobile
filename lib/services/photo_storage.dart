@@ -49,6 +49,32 @@ class PhotoStorage {
     return '$base.processed.yml';
   }
 
+  /// Отметка «показания из этого yml уже ушли в Telegram».
+  /// Отдельный файл, а не переименование yml, — чтобы отправка в канал не
+  /// зависела от выгрузки в Google Sheets и наоборот.
+  static String telegramMarkerPathFor(String anyPath) =>
+      '${baseOf(anyPath)}.tg.done';
+
+  /// Общая база (путь без расширений) для любого нашего файла: фото, `.yml`
+  /// или `.processed.yml`. По ней находятся все остальные файлы снимка.
+  static String baseOf(String path) {
+    for (final suffix in ['.processed.yml', '.yml', '.tg.done']) {
+      if (path.endsWith(suffix)) {
+        return path.substring(0, path.length - suffix.length);
+      }
+    }
+    return _baseNoExt(path);
+  }
+
+  /// Файл снимка по базе — расширение заранее не известно.
+  static Future<File?> photoForBase(String base) async {
+    for (final ext in ['.jpg', '.jpeg', '.png', '.JPG', '.JPEG', '.PNG']) {
+      final f = File('$base$ext');
+      if (await f.exists()) return f;
+    }
+    return null;
+  }
+
   static String _baseNoExt(String photoPath) {
     final i = photoPath.lastIndexOf('.');
     return i < 0 ? photoPath : photoPath.substring(0, i);

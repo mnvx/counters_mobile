@@ -54,6 +54,8 @@ class PhotosTabState extends State<PhotosTab> {
   Future<_PhotoMeta> _meta(File p) async {
     final yml = File(PhotoStorage.yamlPathFor(p.path));
     final processed = File(PhotoStorage.processedYamlPathFor(p.path));
+    final inTelegram =
+        await File(PhotoStorage.telegramMarkerPathFor(p.path)).exists();
     File? src;
     bool isProcessed = false;
     if (await processed.exists()) {
@@ -62,13 +64,16 @@ class PhotosTabState extends State<PhotosTab> {
     } else if (await yml.exists()) {
       src = yml;
     }
-    if (src == null) return _PhotoMeta(state: _PState.pending);
+    if (src == null) {
+      return _PhotoMeta(state: _PState.pending, inTelegram: inTelegram);
+    }
     try {
       final raw = await src.readAsString();
       final y = loadYaml(raw);
       if (y is Map) {
         return _PhotoMeta(
           state: isProcessed ? _PState.uploaded : _PState.recognized,
+          inTelegram: inTelegram,
           meterNumber: y['meter_number']?.toString() ?? '',
           tariff: y['tariff']?.toString() ?? '',
           kwh: y['kwh']?.toString() ?? '',
@@ -76,7 +81,10 @@ class PhotosTabState extends State<PhotosTab> {
         );
       }
     } catch (_) {}
-    return _PhotoMeta(state: isProcessed ? _PState.uploaded : _PState.recognized);
+    return _PhotoMeta(
+      state: isProcessed ? _PState.uploaded : _PState.recognized,
+      inTelegram: inTelegram,
+    );
   }
 
   @override
@@ -113,7 +121,17 @@ class PhotosTabState extends State<PhotosTab> {
                 ),
                 title: Text(p.path.split('/').last),
                 subtitle: Text(_subtitle(m)),
-                trailing: _badge(m?.state ?? _PState.pending),
+                trailing: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    _badge(m?.state ?? _PState.pending),
+                    if (m?.inTelegram ?? false) ...[
+                      const SizedBox(height: 4),
+                      _chip('✓ TG', Colors.lightBlue),
+                    ],
+                  ],
+                ),
                 onTap: () => _showDetails(p, m),
               );
             },
@@ -149,6 +167,10 @@ class PhotosTabState extends State<PhotosTab> {
         c = Colors.green;
         t = '✓ Sheet';
     }
+    return _chip(t, c);
+  }
+
+  Widget _chip(String t, Color c) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
@@ -189,6 +211,9 @@ class PhotosTabState extends State<PhotosTab> {
                 Text('Тариф: ${m.tariff}'),
                 Text('кВт·ч: ${m.kwh}'),
                 Text('Дата показания: ${m.readingDate}'),
+                Text(m.inTelegram
+                    ? 'В Telegram: отправлено'
+                    : 'В Telegram: ещё не отправлено'),
               ],
             ],
           ),
@@ -270,6 +295,29 @@ class _StatusBanner extends StatelessWidget {
                 style: const TextStyle(fontSize: 12, color: Colors.red),
               ),
             ),
+          if (engine.settings.telegramEnabled)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.send,
+                    size: 14,
+                    color: engine.tgError != null ? Colors.red : color,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Telegram: ${engine.tgStatus}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: engine.tgError != null ? Colors.red : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -325,6 +373,7 @@ enum _PState { pending, recognized, uploaded }
 class _PhotoMeta {
   _PhotoMeta({
     required this.state,
+    this.inTelegram = false,
     this.meterNumber = '',
     this.tariff = '',
     this.kwh = '',
@@ -332,6 +381,7 @@ class _PhotoMeta {
   });
 
   final _PState state;
+  final bool inTelegram;
   final String meterNumber;
   final String tariff;
   final String kwh;
